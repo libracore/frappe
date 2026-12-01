@@ -3,8 +3,8 @@
 import os
 import os.path
 
-import boto3
-from botocore.exceptions import ClientError
+#import boto3									# Temporarily disabled due to Python 3.13 compatibility issue
+#from botocore.exceptions import ClientError
 from rq.timeouts import JobTimeoutException
 
 import frappe
