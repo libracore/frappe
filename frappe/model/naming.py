@@ -382,21 +382,34 @@ def determine_consecutive_week_number(datetime):
 
 
 def getseries(key, digits):
-	# series created ?
-	# Using frappe.qb as frappe.get_values does not allow order_by=None
-	series = DocType("Series")
-	current = (frappe.qb.from_(series).where(series.name == key).for_update().select("current")).run()
+    # Reset the session's LAST_INSERT_ID to a known value (0).
+    # This way, after the upsert we can tell INSERT apart from UPDATE.
+    frappe.db.sql("SELECT LAST_INSERT_ID(0)")
 
-	if current and current[0][0] is not None:
-		current = current[0][0]
-		# yes, update it
-		frappe.db.sql("UPDATE `tabSeries` SET `current` = `current` + 1 WHERE `name`=%s", (key,))
-		current = cint(current) + 1
-	else:
-		# no, create it
-		frappe.db.sql("INSERT INTO `tabSeries` (`name`, `current`) VALUES (%s, 1)", (key,))
-		current = 1
-	return ("%0" + str(digits) + "d") % current
+    # Atomic upsert:
+    #   – row missing  → INSERT with current = 1
+    #   – row exists   → current = current + 1,
+    #                    and LAST_INSERT_ID(current+1) stashes the new value
+    #                    into the session so we can read it back.
+    frappe.db.sql(
+        """INSERT INTO `tabSeries` (`name`, `current`)
+           VALUES (%s, 1)
+           ON DUPLICATE KEY UPDATE
+               `current` = LAST_INSERT_ID(`current` + 1)""",
+        (key,),
+    )
+
+    # Read back the new counter value.
+    #   INSERT path → LAST_INSERT_ID() is still 0  → current = 1
+    #   UPDATE path → LAST_INSERT_ID() = old+1     → current = that
+    last_id = frappe.db.sql("SELECT LAST_INSERT_ID()")[0][0]
+
+    if last_id and last_id > 0:
+        current = cint(last_id)
+    else:
+        current = 1
+
+    return ("%0" + str(digits) + "d") % current
 
 
 def revert_series_if_last(key, name, doc=None):
