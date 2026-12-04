@@ -242,7 +242,6 @@ scheduler_events = {
 	"daily_long": [],
 	"daily_maintenance": [
 		"frappe.integrations.doctype.dropbox_settings.dropbox_settings.take_backups_daily",
-		"frappe.integrations.doctype.s3_backup_settings.s3_backup_settings.take_backups_daily",
 		"frappe.integrations.doctype.google_drive.google_drive.daily_backup",
 		"frappe.email.doctype.auto_email_report.auto_email_report.send_daily",
 		"frappe.desk.notifications.clear_notifications",
