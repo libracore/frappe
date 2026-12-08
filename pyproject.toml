@@ -78,6 +78,7 @@ dependencies = [
     "xlrd~=2.0.1",
     "zxcvbn~=4.4.28",
     "markdownify~=0.14.1",
+    "packaging>=24.0",
 
     # integration dependencies
     "boto3~=1.34.143",
