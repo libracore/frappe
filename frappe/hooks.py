@@ -265,7 +265,6 @@ scheduler_events = {
 		"frappe.social.doctype.energy_point_log.energy_point_log.send_monthly_summary",
 	],
 	"monthly_long": [
-		"frappe.integrations.doctype.s3_backup_settings.s3_backup_settings.take_backups_monthly"
 	],
 }
 
