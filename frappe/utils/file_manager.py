@@ -14,6 +14,9 @@ from copy import copy
 from six.moves.urllib.parse import unquote
 from six import text_type, PY2, string_types
 
+# Only server-side save_file can supply this identity, never request data.
+_FILE_FROM_CONTENT = object()
+
 
 class MaxFileSizeReachedError(frappe.ValidationError):
 	pass
@@ -154,6 +157,7 @@ def save_file(fname, content, dt, dn, folder=None, decode=False, is_private=0, d
 	})
 
 	f = frappe.get_doc(file_data)
+	f.flags.file_source = _FILE_FROM_CONTENT
 	f.flags.ignore_permissions = True
 	try:
 		f.insert()
