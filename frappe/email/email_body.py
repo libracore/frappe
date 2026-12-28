@@ -507,10 +507,10 @@ def get_header(header=None):
 
 def get_utf8_charset():
 	"""Return a UTF-8 charset with quoted-printable bodies, independent of the global `email.charset` registry."""
-	from email import charset as Charset
-	charset = Charset('utf-8')
-	charset.body_encoding = Charset.QP
-	return charset
+	from email import charset as email_charset
+	cs = email_charset.Charset('utf-8')
+	cs.body_encoding = email_charset.QP
+	return cs
 
 def get_display_name(name):
 	"""Return the decoded name, or an empty string if it has an email address or a nested encoded word."""
