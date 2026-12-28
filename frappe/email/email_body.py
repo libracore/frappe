@@ -7,7 +7,7 @@ import email.utils
 import os
 import re
 from email import policy
-from email.header import Header
+from email.charset import QP, Charset
 from email.mime.multipart import MIMEMultipart
 from typing import TYPE_CHECKING
 
@@ -15,6 +15,7 @@ import frappe
 from frappe import _
 from frappe.email.doctype.email_account.email_account import EmailAccount
 from frappe.utils import (
+	EMAIL_STRING_PATTERN,
 	cint,
 	expand_relative_urls,
 	get_url,
@@ -129,10 +130,6 @@ class EMail:
 		expose_recipients=None,
 		x_priority: Literal[1, 3, 5] = 3,
 	):
-		from email import charset as Charset
-
-		Charset.add_charset("utf-8", Charset.QP, Charset.QP, "utf-8")
-
 		if isinstance(recipients, str):
 			recipients = recipients.replace(";", ",").replace("\n", "")
 			recipients = split_emails(recipients)
@@ -198,7 +195,7 @@ class EMail:
 		"""
 		from email.mime.text import MIMEText
 
-		part = MIMEText(message, "plain", "utf-8", policy=policy.SMTP)
+		part = MIMEText(message, "plain", get_utf8_charset(), policy=policy.SMTP)
 		self.msg_alternative.attach(part)
 
 	def set_part_html(self, message, inline_images):
@@ -208,12 +205,23 @@ class EMail:
 
 		if has_inline_images:
 			# process inline images
-			message, _inline_images = replace_filename_with_cid(message)
+			provided_images = {}
+			if inline_images:
+				for img in inline_images:
+					if img.get("filename") and img.get("filecontent"):
+						# index by full path and basename for flexible matching
+						provided_images[img["filename"]] = img["filecontent"]
+						basename = img["filename"].rsplit("/", 1)[-1]
+						if basename not in provided_images:
+							provided_images[basename] = img["filecontent"]
+
+			# process inline images while preferring provided_images over disk reads
+			message, _inline_images = replace_filename_with_cid(message, provided_images)
 
 			# prepare parts
 			msg_related = MIMEMultipart("related", policy=policy.SMTP)
 
-			html_part = MIMEText(message, "html", "utf-8", policy=policy.SMTP)
+			html_part = MIMEText(message, "html", get_utf8_charset(), policy=policy.SMTP)
 			msg_related.attach(html_part)
 
 			for image in _inline_images:
@@ -227,7 +235,7 @@ class EMail:
 
 			self.msg_alternative.attach(msg_related)
 		else:
-			self.msg_alternative.attach(MIMEText(message, "html", "utf-8", policy=policy.SMTP))
+			self.msg_alternative.attach(MIMEText(message, "html", get_utf8_charset(), policy=policy.SMTP))
 
 	def set_html_as_text(self, html):
 		"""Set plain text from HTML"""
@@ -237,8 +245,8 @@ class EMail:
 		"""Append the message with MIME content to the root node (as attachment)"""
 		from email.mime.text import MIMEText
 
-		maintype, subtype = mime_type.split("/")
-		part = MIMEText(message, _subtype=subtype, policy=policy.SMTP)
+		_maintype, subtype = mime_type.split("/")
+		part = MIMEText(message, _subtype=subtype, _charset=get_utf8_charset(), policy=policy.SMTP)
 
 		if as_attachment:
 			part.add_header("Content-Disposition", "attachment", filename=filename)
@@ -273,6 +281,13 @@ class EMail:
 			self.sender = self.email_account.default_sender
 
 		validate_email_address(strip(self.sender), True)
+		sender_name, sender_email = email.utils.parseaddr(self.sender)
+		if not sender_email:
+			frappe.throw(
+				_("{0} is not a valid Email Address").format(frappe.utils.escape_html(self.sender)),
+				frappe.InvalidEmailAddressError,
+			)
+		self.sender = format_sender((sender_name,), sender_email)
 		self.reply_to = validate_email_address(strip(self.reply_to) or self.sender, True)
 
 		self.set_header("X-Original-From", self.sender)
@@ -288,17 +303,16 @@ class EMail:
 
 	def replace_sender(self):
 		if cint(self.email_account.always_use_account_email_id_as_sender):
-			sender_name, _ = parse_addr(self.sender)
-			self.sender = email.utils.formataddr(
-				(str(Header(sender_name or self.email_account.name, "utf-8")), self.email_account.email_id)
-			)
+			sender_name, sender_email = email.utils.parseaddr(self.sender)
+			account_name, account_email = self.email_account.name, self.email_account.email_id
+			if sender_name and sender_email.lower() != account_email.lower():
+				sender_name = f"{sender_name} via {account_name}"
+			self.sender = format_sender((sender_name, account_name), account_email)
 
 	def replace_sender_name(self):
 		if cint(self.email_account.always_use_account_name_as_sender_name):
 			_, sender_email = parse_addr(self.sender)
-			self.sender = email.utils.formataddr(
-				(str(Header(self.email_account.name, "utf-8")), sender_email)
-			)
+			self.sender = format_sender((self.email_account.name,), sender_email)
 
 	def set_message_id(self, message_id, is_notification=False):
 		if message_id:
@@ -334,7 +348,8 @@ class EMail:
 			"To": ", ".join(self.recipients) if self.expose_recipients == "header" else "<!--recipient-->",
 			"Date": email.utils.formatdate(),
 			"Reply-To": self.reply_to if self.reply_to else None,
-			"CC": ", ".join(self.cc) if self.cc and self.expose_recipients == "header" else None,
+			# cc should always be visible - as that is the semantic meaning of cc, this should not be dependent on expose_recipients
+			"CC": ", ".join(self.cc) if self.cc else None,
 			"X-Frappe-Site": get_url(),
 		}
 
@@ -406,7 +421,14 @@ def get_formatted_html(
 
 
 @frappe.whitelist()
-def get_email_html(template, args, subject, header=None, with_container=False):
+def get_email_html(
+	template: str,
+	args: str,
+	subject: str,
+	header: str | list | None = None,
+	with_container: str | int | bool = False,
+):
+	frappe.only_for("System Manager")
 	import json
 
 	with_container = cint(with_container)
@@ -438,17 +460,20 @@ def inline_style_in_html(html):
 
 def add_attachment(fname, fcontent, content_type=None, parent=None, content_id=None, inline=False):
 	"""Add attachment to parent which must an email object"""
+
 	import mimetypes
+	from email import encoders
 	from email.mime.audio import MIMEAudio
 	from email.mime.base import MIMEBase
 	from email.mime.image import MIMEImage
 	from email.mime.text import MIMEText
 
-	if not content_type:
-		content_type, encoding = mimetypes.guess_type(fname)
-
 	if not parent:
 		return
+
+	# Guess content type if not provided
+	if not content_type:
+		content_type, _encoding = mimetypes.guess_type(fname)
 
 	if content_type is None:
 		# No guess could be made, or the file is encoded (compressed), so
@@ -456,33 +481,48 @@ def add_attachment(fname, fcontent, content_type=None, parent=None, content_id=N
 		content_type = "application/octet-stream"
 
 	maintype, subtype = content_type.split("/", 1)
+
 	if maintype == "text":
-		# Note: we should handle calculating the charset
+		if isinstance(fcontent, bytes):
+			# If bytes are provided, assume UTF-8
+			fcontent = fcontent.decode("utf-8")
+
+		part = MIMEText(fcontent, _subtype=subtype, _charset=get_utf8_charset())
+
+	elif maintype == "image":
 		if isinstance(fcontent, str):
 			fcontent = fcontent.encode("utf-8")
-		part = MIMEText(fcontent, _subtype=subtype, _charset="utf-8")
-	elif maintype == "image":
 		part = MIMEImage(fcontent, _subtype=subtype)
+
 	elif maintype == "audio":
-		part = MIMEAudio(fcontent, _subtype=subtype)
-	else:
-		if content_type == 'application/xml' and isinstance(fcontent, text_type):       # patch LaMu 2026-06-18: prevent xml-encoding issue
+		if isinstance(fcontent, str):
 			fcontent = fcontent.encode("utf-8")
+		part = MIMEAudio(fcontent, _subtype=subtype)
+
+	else:
+		if isinstance(fcontent, str):
+			fcontent = fcontent.encode("utf-8")
+
 		part = MIMEBase(maintype, subtype)
 		part.set_payload(fcontent)
-		# Encode the payload using Base64
-		from email import encoders
-
 		encoders.encode_base64(part)
 
 	# Set the filename parameter
 	if fname:
 		attachment_type = "inline" if inline else "attachment"
-		part.add_header("Content-Disposition", attachment_type, filename=str(fname))
+		clean_filename = re.sub(r"[\r\n]", "", str(fname))
+		part.add_header("Content-Disposition", attachment_type, filename=clean_filename)
 	if content_id:
 		part.add_header("Content-ID", f"<{content_id}>")
 
 	parent.attach(part)
+
+
+def get_utf8_charset() -> Charset:
+	"""Return a UTF-8 charset with quoted-printable bodies, independent of the global `email.charset` registry."""
+	charset = Charset("utf-8")
+	charset.body_encoding = QP
+	return charset
 
 
 def get_message_id():
@@ -519,11 +559,22 @@ def get_footer(email_account, footer=None):
 	return footer
 
 
-def replace_filename_with_cid(message):
+def replace_filename_with_cid(message, provided_images=None):
 	"""Replaces <img embed="assets/frappe/images/filename.jpg" ...> with
 	<img src="cid:content_id" ...> and return the modified message and
 	a list of inline_images with {filename, filecontent, content_id}
+
+	Args:
+		message: The HTML message to process
+		provided_images: A dictionary of images to use instead of reading from disk
+			Example:
+			{
+				"assets/frappe/images/filename.jpg": filecontent,
+				"filename.jpg": filecontent,
+			}
 	"""
+	if provided_images is None:
+		provided_images = {}
 
 	inline_images = []
 
@@ -538,14 +589,25 @@ def replace_filename_with_cid(message):
 		img_path_escaped = frappe.utils.html_utils.unescape_html(img_path)
 		filename = img_path_escaped.rsplit("/")[-1]
 
-		filecontent = get_filecontent_from_path(img_path_escaped)
+		# check if the image is provided in the provided_images(by checking full path and basename)
+		filecontent = provided_images.get(img_path_escaped) or provided_images.get(filename)
+		if not filecontent:
+			filecontent = get_filecontent_from_path(img_path_escaped)
+
 		if not filecontent:
 			message = re.sub(f"""embed=['"]{re.escape(img_path)}['"]""", "", message)
 			continue
 
 		content_id = random_string(10)
+		extension = re.search(r"\.[a-zA-Z0-9]+$", filename)
 
-		inline_images.append({"filename": filename, "filecontent": filecontent, "content_id": content_id})
+		inline_images.append(
+			{
+				"filename": f"{content_id}{extension.group() if extension else ''}",
+				"filecontent": filecontent,
+				"content_id": content_id,
+			}
+		)
 
 		message = re.sub(f"""embed=['"]{re.escape(img_path)}['"]""", f'src="cid:{content_id}"', message)
 
@@ -561,15 +623,21 @@ def get_filecontent_from_path(path):
 
 	if path.startswith("assets/"):
 		# from public folder
+		base_path = os.path.abspath("assets")
 		full_path = os.path.abspath(path)
 	elif path.startswith("files/"):
 		# public file
-		full_path = frappe.get_site_path("public", path)
+		base_path = os.path.abspath(frappe.get_site_path("public", "files"))
+		full_path = os.path.abspath(frappe.get_site_path("public", path))
 	elif path.startswith("private/files/"):
 		# private file
-		full_path = frappe.get_site_path(path)
+		base_path = os.path.abspath(frappe.get_site_path("private", "files"))
+		full_path = os.path.abspath(frappe.get_site_path(path))
 	else:
-		full_path = path
+		return None
+
+	if os.path.commonpath((base_path, full_path)) != base_path:
+		return None
 
 	if os.path.exists(full_path):
 		with open(full_path, "rb") as f:
@@ -599,11 +667,27 @@ def get_header(header=None):
 	if not title:
 		title = frappe.get_hooks("app_title")[-1]
 
-	email_header, text = get_email_from_template(
+	email_header, _text = get_email_from_template(
 		"email_header", {"header_title": title, "indicator": indicator}
 	)
 
 	return email_header
+
+
+def get_display_name(name: str) -> str:
+	"""Return the decoded name, or an empty string if it has an email address or a nested encoded word."""
+	decoded_name = " ".join(str(policy.SMTP.header_factory("Subject", name)).split())
+	return "" if "=?" in decoded_name or EMAIL_STRING_PATTERN.search(decoded_name) else decoded_name
+
+
+def format_sender(names: tuple[str, ...], email_id: str) -> str:
+	"""Return an unencoded address with the first valid name that fits `Email Queue.sender`."""
+	for name in names:
+		display_name = get_display_name(name)
+		sender = str(policy.SMTP.header_factory("From", email.utils.formataddr((display_name, email_id))))
+		if display_name and len(sender) <= frappe.db.VARCHAR_LEN:
+			return sender
+	return email_id
 
 
 def sanitize_email_header(header: str):
