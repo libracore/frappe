@@ -1,5 +1,4 @@
 [pre_model_sync]
-#frappe.patches.v16_0.enable_setup_complete #01-07-2025 re-run-patch
 frappe.patches.v15_0.remove_implicit_primary_key
 frappe.patches.v12_0.remove_deprecated_fields_from_doctype #3
 execute:frappe.utils.global_search.setup_global_search_table()
@@ -199,6 +198,9 @@ execute:frappe.delete_doc('Page', 'recorder', ignore_missing=True, force=True)
 frappe.patches.v14_0.modify_value_column_size_for_singles
 
 [post_model_sync]
+# Moved here from the top of pre_model_sync, where it was commented out (84ddd9f08fa). Must run before
+# update_versions() at the end of migrate, which otherwise resets setup_complete on sites from before v15
+frappe.patches.v16_0.enable_setup_complete #01-07-2025 re-run-patch
 execute:frappe.get_doc('Role', 'Guest').save() # remove desk access
 frappe.core.doctype.role.patches.v13_set_default_desk_properties
 frappe.patches.v14_0.update_workspace2 # 06.06.2023
