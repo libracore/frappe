@@ -36,13 +36,27 @@ def handle_rpc_call(method: str):
 	return frappe.handler.handle()
 
 
+def assert_not_child_doctype(doctype: str):
+	# security: child table doctypes (istable=1) bypass permission checks
+	# (frappe.permissions.has_permission early-returns for is_table doctypes)
+	# and can only be written through their parent document.
+	if frappe.is_table(doctype):
+		frappe.throw(
+			_("Not permitted: {0} is a child table doctype. "
+				"Write to its parent doctype instead.").format(doctype),
+			frappe.PermissionError,
+		)
+
+
 def create_doc(doctype: str):
+	assert_not_child_doctype(doctype)
 	data = get_request_form_data()
 	data.pop("doctype", None)
 	return frappe.new_doc(doctype, **data).insert()
 
 
 def update_doc(doctype: str, name: str):
+	assert_not_child_doctype(doctype)
 	data = get_request_form_data()
 
 	doc = frappe.get_doc(doctype, name, for_update=True)
@@ -61,6 +75,7 @@ def update_doc(doctype: str, name: str):
 
 def delete_doc(doctype: str, name: str):
 	# TODO: child doc handling
+	assert_not_child_doctype(doctype)
 	frappe.delete_doc(doctype, name, ignore_missing=False)
 	frappe.response.http_status_code = 202
 	return "ok"
