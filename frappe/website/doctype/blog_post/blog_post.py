@@ -178,7 +178,7 @@ def get_blog_list(doctype, txt=None, filters=None, limit_start=0, limit_page_len
 		%(condition)s
 		order by published_on desc, name asc
 		limit %(start)s, %(page_len)s""" % {
-			"start": limit_start, "page_len": limit_page_length,
+			"start": cint(limit_start), "page_len": cint(limit_page_length),
 				"condition": (" and " + " and ".join(conditions)) if conditions else ""
 		}
 
