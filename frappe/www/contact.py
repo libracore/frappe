@@ -4,13 +4,17 @@
 from __future__ import unicode_literals
 
 import frappe
-from frappe.utils import now
+from frappe.utils import now, escape_html, validate_email_address
 from frappe import _
 
 sitemap = 1
 
 def get_context(context):
 	doc = frappe.get_doc("Contact Us Settings", "Contact Us Settings")
+
+	if doc.is_disabled:
+		frappe.local.flags.redirect_location = "/404"
+		raise frappe.Redirect
 
 	if doc.query_options:
 		query_options = [opt.strip() for opt in doc.query_options.replace(",", "\n").split("\n") if opt]
@@ -27,10 +31,14 @@ def get_context(context):
 
 	return out
 
-max_communications_per_hour = 1000
+max_communications_per_hour = 100
 
 @frappe.whitelist(allow_guest=True)
 def send_message(subject="Website Query", message="", sender=""):
+	doc = frappe.get_doc("Contact Us Settings", "Contact Us Settings")
+	if doc.is_disabled:
+		return
+
 	if not message:
 		frappe.response["message"] = 'Please write something'
 		return
@@ -46,17 +54,39 @@ def send_message(subject="Website Query", message="", sender=""):
 		frappe.response["message"] = "Sorry: we believe we have received an unreasonably high number of requests of this kind. Please try later"
 		return
 
-	# send email
-	forward_to_email = frappe.db.get_value("Contact Us Settings", None, "forward_to_email")
-	if forward_to_email:
-		frappe.sendmail(recipients=forward_to_email, sender=sender, content=message, subject=subject)
+	sender = validate_email_address(sender, throw=True)
 
+	message = escape_html(message)
+
+	# send email
+	forward_to_email = frappe.db.get_single_value("Contact Us Settings", "forward_to_email")
+	if forward_to_email:
+		try:
+			frappe.sendmail(recipients=forward_to_email, reply_to=sender, content=message, subject=subject)
+		except frappe.OutgoingEmailError:
+			pass
+
+	if frappe.db.get_single_value("Contact Us Settings", "send_acknowledgement_email"):
+		reply = _("Thank you for reaching out to us. We will get back to you at the earliest.")
+		try:
+			frappe.sendmail(
+				recipients=sender,
+				content="<div style='white-space: pre-wrap'>{0}</div>".format(reply),
+				subject=_("We've received your query!"),
+			)
+		except frappe.OutgoingEmailError:
+			pass
+
+	# for clearing outgoing email error message
+	frappe.clear_last_message()
+
+	system_language = frappe.db.get_single_value("System Settings", "language")
 
 	# add to to-do ?
 	frappe.get_doc(dict(
 		doctype = 'Communication',
 		sender=sender,
-		subject= _('New Message from Website Contact Page'),
+		subject= _('New Message from Website Contact Page', system_language),
 		sent_or_received='Received',
 		content=message,
 		status='Open',

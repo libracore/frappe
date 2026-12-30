@@ -152,6 +152,28 @@ Reply-To: test2_@erpnext.com
 		mail = Email(content_bytes)
 		self.assertEqual(mail.text_content, text_content)
 
+	def test_non_ascii_sender_header(self):
+		import frappe
+		from email import policy
+		from email.parser import Parser
+
+		mail = get_email(
+			recipients=['member@example.com'],
+			sender='Mieterverband Zürich <section@example.com>',
+			msg='<p>Grüezi</p>',
+			formatted='<p>Grüezi</p>',
+			text_content='Grüezi',
+			email_account=frappe._dict({
+				'name': 'Sektion',
+				'always_use_account_email_id_as_sender': 0,
+				'always_use_account_name_as_sender_name': 0
+			})
+		)
+		parsed = Parser(policy=policy.SMTP).parsestr(mail.as_string())
+		self.assertFalse(parsed['From'].defects)
+		self.assertEqual(parsed['From'].addresses[0].display_name, 'Mieterverband Zürich')
+		self.assertEqual(parsed['From'].addresses[0].addr_spec, 'section@example.com')
+
 def fixed_column_width(string, chunk_size):
 	parts = [string[0+i:chunk_size+i] for i in range(0, len(string), chunk_size)]
 	return '\n'.join(parts)

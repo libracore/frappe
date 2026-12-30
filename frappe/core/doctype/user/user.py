@@ -98,6 +98,8 @@ class User(Document):
 		create_contact(self, ignore_mandatory=True)
 		if self.name not in ('Administrator', 'Guest') and not self.user_image:
 			frappe.enqueue('frappe.core.doctype.user.user.update_gravatar', name=self.name)
+		# Update cached home settings
+		frappe.cache().hset('home_settings', self.name, frappe.parse_json(self.home_settings or '{}'))
 
 	def has_website_permission(self, ptype, user, verbose=False):
 		"""Returns true if current user is the session user"""
@@ -627,11 +629,6 @@ def get_email_awaiting(user):
 		and parent = %(user)s""", {"user":user}, as_dict=1)
 	if waiting:
 		return waiting
-	else:
-		frappe.db.sql("""update `tabUser Email`
-				set awaiting_password =0
-				where parent = %(user)s""",{"user":user})
-		return False
 
 @frappe.whitelist(allow_guest=False)
 def set_email_password(email_account, user, password):

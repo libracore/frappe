@@ -55,6 +55,18 @@ def handle():
 		return frappe.handler.handle()
 
 	elif call=="resource":
+		# security: child table doctypes bypass permission checks (is_table
+		# early-return in frappe.permissions.has_permission) and can only be
+		# written through their parent document. Block write methods on the
+		# Resource API (fixes e.g. POST /api/resource/Has Role adding roles to
+		# arbitrary users, incl. System Manager escalation).
+		if frappe.is_table(doctype) and frappe.local.request.method in ("POST", "PUT", "DELETE"):
+			frappe.local.response.http_status_code = 404
+			frappe.local.response.message = _(
+				"{0} is a child table doctype and cannot be modified via the Resource API. "
+				"Write to its parent doctype instead.").format(doctype)
+			return build_response("json")
+
 		if "run_method" in frappe.local.form_dict:
 			method = frappe.local.form_dict.pop("run_method")
 			doc = frappe.get_doc(doctype, name)

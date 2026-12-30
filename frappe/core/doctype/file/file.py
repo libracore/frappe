@@ -22,8 +22,9 @@ import requests
 import requests.exceptions
 import imghdr
 
-from frappe.utils import get_hook_method, get_files_path, random_string, encode, cstr, call_hook_method, cint
+from frappe.utils import get_hook_method, get_files_path, random_string, encode, cstr, call_hook_method, cint, get_url
 from frappe import _
+from frappe.utils.file_manager import _FILE_FROM_CONTENT
 from frappe import conf
 from frappe.utils.nestedset import NestedSet
 from frappe.model.document import Document
@@ -42,17 +43,40 @@ class FolderNotEmpty(frappe.ValidationError): pass
 
 exclude_from_linked_with = True
 
+URL_PREFIXES = ("http://", "https://")
+
 
 class File(Document):
 	no_feed_on_delete = True
 
+	@property
+	def is_remote_file(self):
+		if self.file_url:
+			return self.file_url.startswith(URL_PREFIXES)
+		return not self.content
+
 	def before_insert(self):
 		frappe.local.rollback_observers.append(self)
+		from_content = self.flags.pop("file_source", None) is _FILE_FROM_CONTENT
+		if self.file_url and not self.is_folder:
+			self.normalize_file_url(decode=not from_content)
 		self.set_folder_name()
+		if self.file_url:
+			# derive is_private from the URL so path validation uses the right root
+			self.is_private = cint(self.file_url.startswith("/private"))
 		self.content = self.get("content", None)
 		self.decode = self.get("decode", False)
-		if self.content:
-			self.save_file(content=self.content, decode=self.decode)
+		if not self.is_remote_file:
+			if self.file_url:
+				self.validate_file_url()
+				self.validate_file_path()
+				if self.content:
+					# Use the upload's generated URL even when deduplicating by content.
+					self.file_url = None
+				elif not from_content:
+					self.check_private_file_access()
+			if self.content:
+				self.save_file(content=self.content, decode=self.decode)
 
 	def get_name_based_on_parent_folder(self):
 		if self.folder:
@@ -93,12 +117,19 @@ class File(Document):
 			self.validate_file_name()
 		self.validate_folder()
 
+		old_doc = self.get_doc_before_save()
+		if old_doc and old_doc.file_url != self.file_url:
+			self.normalize_file_url()
+			if self.file_url and not self.is_remote_file:
+				self.validate_file_url()
+				self.validate_file_path()
+				self.validate_file()
+				self.check_private_file_access()
+
 		if not self.file_url and not self.flags.ignore_file_validate:
 			if not self.is_folder:
 				self.validate_file()
 			self.generate_content_hash()
-
-		self.validate_url()
 
 		if frappe.db.exists('File', {'name': self.name, 'is_folder': 0}):
 			old_file_url = self.file_url
@@ -428,14 +459,49 @@ class File(Document):
 			raise Exception
 
 
-	def validate_url(self, df=None):
-		if self.file_url:
-			if not self.file_url.startswith(("http://", "https://", "/files/", "/private/files/")):
-				frappe.throw(_("URL must start with 'http://' or 'https://'"))
-				return
+	def validate_file_path(self):
+		if self.is_remote_file:
+			return
 
-			self.file_url = unquote(self.file_url)
-			self.file_size = frappe.form_dict.file_size or self.file_size
+		base_path = os.path.realpath(get_files_path(is_private=self.is_private))
+		path = os.path.realpath(self.get_full_path())
+		# os.path.commonpath is not available in Python 2;
+		# require the path to be inside base_path (exact dir boundary).
+		if path != base_path and not path.startswith(base_path + os.sep):
+			frappe.throw(_("The File URL you've entered is incorrect"), title=_("Invalid File URL"))
+
+	def normalize_file_url(self, decode=True):
+		if self.is_remote_file:
+			self.validate_remote_file()
+		if self.file_url and not self.is_remote_file:
+			# file_manager.save_file has already written the literal filename to disk.
+			if decode:
+				self.file_url = unquote(self.file_url)
+			if ".." in self.file_url.split("/") or (decode and unquote(self.file_url) != self.file_url):
+				frappe.throw(_("The File URL you've entered is incorrect"))
+
+	def check_private_file_access(self):
+		if not self.file_url.startswith("/private/files/"):
+			return
+
+		source = find_file_by_url(self.file_url)
+		# MariaDB may match a differently cased path on a case-sensitive filesystem.
+		if not source or source.file_url != self.file_url:
+			frappe.throw(_("Not permitted to access this file"), frappe.PermissionError)
+
+	def validate_file_url(self):
+		if self.is_remote_file or not self.file_url:
+			return
+
+		if not self.file_url.startswith(("/files/", "/private/files/")):
+			# Probably an invalid URL since it doesn't start with http either
+			frappe.throw(_("URL must start with http:// or https://"), title=_("Invalid URL"))
+
+	def validate_remote_file(self):
+		"""Validates if file uploaded using URL already exist"""
+		site_url = get_url()
+		if self.file_url and "/files/" in self.file_url and self.file_url.startswith(site_url):
+			self.file_url = self.file_url.split(site_url, 1)[1]
 
 
 	def get_uploaded_content(self):
@@ -930,3 +996,19 @@ def get_files_in_folder(folder):
 		{ 'folder': folder },
 		['name', 'file_name', 'file_url', 'is_folder', 'modified']
 	)
+
+
+def find_file_by_url(path, name=None):
+	filters = {"file_url": str(path)}
+	if name:
+		filters["name"] = str(name)
+
+	files = frappe.get_all("File", filters=filters, fields="*")
+
+	# this file might be attached to multiple documents
+	# if the file is accessible from any one of those documents
+	# then it should be downloadable
+	for file_data in files:
+		file = frappe.get_doc(doctype="File", **file_data)
+		if file.is_downloadable():
+			return file
