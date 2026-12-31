@@ -1,4 +1,4 @@
-# Copyright (c) 2015, Frappe Technologies Pvt. Ltd. and Contributors
+# Copyright (c) 2015-2026, libracore, Frappe Technologies Pvt. Ltd. and Contributors
 # MIT License. See license.txt
 
 from __future__ import unicode_literals
@@ -19,6 +19,8 @@ def get_data(doctypes, last_modified):
 	last_modified = json.loads(last_modified)
 
 	for d in doctypes:
+		if not frappe.has_permission(doctype=d, ptype="report", user=frappe.session.user):
+			continue
 		args = copy.deepcopy(data_map[d])
 		dt = d.find("[") != -1 and d[:d.find("[")] or d
 		out[dt] = {}
